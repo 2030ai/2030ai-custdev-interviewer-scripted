@@ -1,184 +1,96 @@
 #!/usr/bin/env python3
-"""Simple orchestrator that works with Claude Code directly."""
+"""Print a CustDev assignment for an agent. No model calls."""
 
-import sys
+import argparse
+from itertools import count
 from pathlib import Path
 
 
-class SimpleCustDevOrchestrator:
-    """Simple orchestrator that prints prompts for Claude Code to execute."""
+# Keep programmatic output names available without a second set of instructions.
+STEPS = (
+    ("Startup Structurer", "1 startup mix.md", "1-startup-mix.md"),
+    ("Question Generator", "2 questions.md", "2-questions.md"),
+    ("Persona Creator", "3 person.md", "3-person-{:02d}.md"),
+    ("Interview Simulator", "4 script.md", "4-script-{:02d}.md"),
+    ("Interview Analyzer", "5 analyse.md", "5-analyse.md"),
+    ("Reels Scriptwriter", "6 reels.md", "6-reels.md"),
+)
 
+
+class SimpleCustDevOrchestrator:
     def __init__(self, prompts_dir: str = "prompts", outputs_dir: str = "outputs"):
         self.prompts_dir = Path(prompts_dir)
         self.outputs_dir = Path(outputs_dir)
-        self.current_step = 0
         self.project_path = None
 
     def create_project_directory(self, idea: str) -> Path:
-        """Create project directory."""
-        # Sanitize idea name
-        project_name = idea.lower().replace(" ", "-")[:50]
-        project_name = ''.join(c for c in project_name if c.isalnum() or c == '-')
-
-        project_path = self.outputs_dir / project_name
-        project_path.mkdir(parents=True, exist_ok=True)
-
-        return project_path
+        name = idea.lower().replace(" ", "-")[:50]
+        slug = "".join(c for c in name if c.isalnum() or c == "-").strip("-") or "idea"
+        for number in count(1):
+            path = self.outputs_dir / (slug if number == 1 else f"{slug}-{number}")
+            try:
+                path.mkdir(parents=True)
+            except FileExistsError:
+                continue
+            return path
 
     def read_prompt(self, prompt_file: str) -> str:
-        """Read prompt template."""
-        prompt_path = self.prompts_dir / prompt_file
-        if not prompt_path.exists():
-            raise FileNotFoundError(f"Prompt not found: {prompt_path}")
-        return prompt_path.read_text(encoding='utf-8')
+        return (self.prompts_dir / prompt_file).read_text(encoding="utf-8")
 
     def read_file(self, filename: str) -> str:
-        """Read file from project directory."""
-        file_path = self.project_path / filename
-        if not file_path.exists():
-            raise FileNotFoundError(f"File not found: {file_path}")
-        return file_path.read_text(encoding='utf-8')
+        return (self.project_path / filename).read_text(encoding="utf-8")
 
     def get_step_info(self, step: int, idea: str = "") -> dict:
-        """Get information for a specific step."""
-        steps = {
-            1: {
-                "name": "Startup Structurer",
-                "prompt_file": "1 startup mix.md",
-                "output_file": "1-startup-mix.md",
-                "description": "Структурирование стартап-идеи",
-                "input_context": f"Стартап-идея: {idea}"
-            },
-            2: {
-                "name": "Question Generator",
-                "prompt_file": "2 questions.md",
-                "output_file": "2-questions.md",
-                "description": "Генерация вопросов для интервью",
-                "input_context": "Используй описание аудитории из файла 1-startup-mix.md"
-            },
-            3: {
-                "name": "Persona Creator",
-                "prompt_file": "3 person.md",
-                "output_file": "3-person-{:02d}.md",
-                "description": "Создание персон (10 штук)",
-                "input_context": "Используй описание аудитории из файла 1-startup-mix.md",
-                "count": 10
-            },
-            4: {
-                "name": "Interview Simulator",
-                "prompt_file": "4 script.md",
-                "output_file": "4-script-{:02d}.md",
-                "description": "Симуляция интервью (10 штук)",
-                "input_context": "Используй персоны из 3-person-*.md и вопросы из 2-questions.md",
-                "count": 10
-            },
-            5: {
-                "name": "Interview Analyzer",
-                "prompt_file": "5 analyse.md",
-                "output_file": "5-analyse.md",
-                "description": "Анализ всех интервью",
-                "input_context": "Проанализируй все интервью из файлов 4-script-*.md"
-            },
-            6: {
-                "name": "Reels Scriptwriter",
-                "prompt_file": "6 reels.md",
-                "output_file": "6-reels.md",
-                "description": "Создание сценариев для видео",
-                "input_context": "Используй 1-startup-mix.md и 5-analyse.md"
-            }
+        if not 1 <= step <= len(STEPS):
+            return {}
+        name, prompt_file, output_file = STEPS[step - 1]
+        prompt = self.read_prompt(prompt_file)
+        # The heading names the step and the opening paragraph describes its inputs.
+        heading, _, body = prompt.partition("\n")
+        context = f"Идея — {idea}" if step == 1 else body.strip().partition("\n\n")[0]
+        info = {
+            "name": name,
+            "prompt_file": prompt_file,
+            "output_file": output_file,
+            "description": heading.lstrip("# "),
+            "input_context": context,
+            "prompt": prompt,
         }
-        return steps.get(step, {})
+        if step in (3, 4):
+            info["count"] = 10
+        return info
 
     def print_step_instruction(self, step: int, idea: str = ""):
-        """Print instruction for Claude Code to execute a step."""
-        step_info = self.get_step_info(step, idea)
+        """Print one self-contained prompt, including its inputs and output names."""
+        info = self.get_step_info(step, idea)
+        if not info:
+            raise ValueError(f"Нет шага {step}")
+        if idea:
+            print(f"Идея — {idea}")
+        if self.project_path:
+            print(f"Папка прогона — {self.project_path}")
+        print(info["prompt"])
 
-        print("\n" + "="*70)
-        print(f"ШАГ {step}: {step_info['name']}")
-        print(f"Описание: {step_info['description']}")
-        print("="*70)
-
-        # Read prompt
-        try:
-            prompt = self.read_prompt(step_info['prompt_file'])
-
-            print(f"\nПромпт из файла: {step_info['prompt_file']}")
-            print("-"*70)
-            print(prompt)
-            print("-"*70)
-
-            # Add context
-            if 'input_context' in step_info:
-                print(f"\nКонтекст: {step_info['input_context']}")
-
-            # Output instructions
-            if 'count' in step_info:
-                print(f"\nСоздай {step_info['count']} файлов:")
-                for i in range(1, step_info['count'] + 1):
-                    output_file = step_info['output_file'].format(i)
-                    print(f"  - {self.project_path}/{output_file}")
-            else:
-                print(f"\nСоздай файл: {self.project_path}/{step_info['output_file']}")
-
-            print("="*70 + "\n")
-
-        except FileNotFoundError as e:
-            print(f"Ошибка: {e}")
-
-    def run_interactive(self, idea: str):
-        """Run orchestrator in interactive mode for Claude Code."""
-        print("\n" + "="*70)
-        print("CUSTDEV INTERVIEWER - Interactive Mode")
-        print("="*70)
-        print(f"Проект: {idea}")
-        print("="*70)
-
-        # Create project directory
+    def run_interactive(self, idea: str) -> Path:
+        """Prepare all instructions before reserving a new output directory."""
+        prompts = [self.read_prompt(filename) for _, filename, _ in STEPS]
         self.project_path = self.create_project_directory(idea)
-        print(f"\nДиректория проекта: {self.project_path}")
-
-        # Print all steps
-        print("\n" + "="*70)
-        print("ПЛАН ВЫПОЛНЕНИЯ:")
-        print("="*70)
-        for i in range(1, 7):
-            step_info = self.get_step_info(i)
-            print(f"{i}. {step_info['name']} - {step_info['description']}")
-        print("="*70)
-
-        # Print first step instruction
-        print("\n\nСЕЙЧАС ВЫПОЛНЯЕМ:\n")
-        self.print_step_instruction(1, idea)
-
+        print(f"Выполни задание по AGENTS.md для идеи «{idea}».")
+        print(f"Папка прогона уже создана — {self.project_path}. Используй её.\n")
+        print("\n".join(prompts))
         return self.project_path
 
 
 def main():
-    """Main function."""
-    if len(sys.argv) < 2:
-        print("Usage: python simple_orchestrator.py \"Your startup idea\"")
-        sys.exit(1)
-
-    idea = sys.argv[1]
-
-    orchestrator = SimpleCustDevOrchestrator()
-    project_path = orchestrator.run_interactive(idea)
-
-    print(f"\n\n{'='*70}")
-    print("ИНСТРУКЦИИ ДЛЯ CLAUDE CODE:")
-    print("="*70)
-    print("""
-После выполнения каждого шага, скажи мне "готово", и я дам тебе следующий шаг.
-
-Для каждого шага:
-1. Прочитай промпт выше
-2. Прочитай контекстные файлы (если указаны)
-3. Создай выходной файл в указанной директории
-4. Скажи "готово"
-
-Начинай с Шага 1!
-""")
-    print("="*70)
+    parser = argparse.ArgumentParser(description="Подготовить задание для агента CustDev")
+    parser.add_argument("idea", help="Описание идеи")
+    args = parser.parse_args()
+    if not args.idea.strip():
+        parser.error("Укажите идею")
+    try:
+        SimpleCustDevOrchestrator().run_interactive(args.idea)
+    except OSError as error:
+        parser.exit(1, f"Не удалось подготовить задание — {error}\n")
 
 
 if __name__ == "__main__":
